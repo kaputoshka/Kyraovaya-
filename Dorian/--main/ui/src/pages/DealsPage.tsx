@@ -35,8 +35,8 @@ export function DealsPage() {
     try {
       const st = await api.dealStatuses();
       setStatuses(st.filter((x) => x.is_active));
-    } catch {
-      // по правам может не быть — оставим пусто
+    } catch (e) {
+      console.warn("Failed to load deal statuses (may be a permissions issue):", e);
       setStatuses([]);
     }
   }

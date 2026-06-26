@@ -1,6 +1,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import json
 from pathlib import Path
@@ -42,6 +43,8 @@ from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
 from sklearn.linear_model import LogisticRegression
 
 from dataset_generator import DatasetConfig, generate_seed_dataset, write_csv_exports, write_json_dataset
+
+logger = logging.getLogger(__name__)
 
 
 BASE_DIR = Path(__file__).resolve().parent        # .../car-sales-deals/server
@@ -480,19 +483,23 @@ class AuditOut(BaseModel):
 
 
 def audit(db: Session, request: Optional[Request], user: Optional[User], action: str, entity: str, entity_id: Optional[str] = None, details: Optional[str] = None):
-    ip = None
-    if request:
-        ip = request.client.host if request.client else None
-    row = AuditLog(
-        user_id=user.id if user else None,
-        action=action,
-        entity=entity,
-        entity_id=entity_id,
-        details=details,
-        ip=ip,
-    )
-    db.add(row)
-    db.commit()
+    try:
+        ip = None
+        if request:
+            ip = request.client.host if request.client else None
+        row = AuditLog(
+            user_id=user.id if user else None,
+            action=action,
+            entity=entity,
+            entity_id=entity_id,
+            details=details,
+            ip=ip,
+        )
+        db.add(row)
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        logger.warning("audit write failed: %s (action=%s, entity=%s)", exc, action, entity)
 
 
 def get_user_roles(user: User) -> List[str]:
@@ -1167,7 +1174,8 @@ def load_metrics() -> Optional[Dict[str, Any]]:
         return None
     try:
         return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
-    except Exception:
+    except (json.JSONDecodeError, OSError) as exc:
+        logger.warning("Failed to load metrics from %s: %s", METRICS_PATH, exc)
         return None
 
 
@@ -1190,7 +1198,8 @@ def ai_train(request: Request, db: Session = Depends(get_db), user: User = Depen
     }
     try:
         metrics["roc_auc"] = float(roc_auc_score(y_test, y_proba))
-    except Exception:
+    except (ValueError, TypeError) as exc:
+        logger.warning("roc_auc_score calculation failed: %s", exc)
         metrics["roc_auc"] = None
 
     payload = {
@@ -1254,7 +1263,15 @@ def ai_predict(
 ):
     must(MODEL_PATH.exists(), 404, "No model yet. Train model first.")
 
-    pack = joblib.load(MODEL_PATH)
+    try:
+        pack = joblib.load(MODEL_PATH)
+    except Exception as exc:
+        logger.error("Failed to load model from %s: %s", MODEL_PATH, exc)
+        raise HTTPException(status_code=500, detail="Model file is corrupted or unreadable. Re-train the model.")
+
+    if "model" not in pack or "columns" not in pack:
+        raise HTTPException(status_code=500, detail="Model file is missing required keys. Re-train the model.")
+
     model = pack["model"]
     cols = pack["columns"]
 
@@ -1358,8 +1375,10 @@ def load_or_create_seed_dataset() -> Dict[str, Any]:
                 if not (csv_dir / "ml_training_deals.csv").exists():
                     write_csv_exports(dataset, csv_dir)
                 return dataset
-        except Exception:
-            pass
+            else:
+                logger.warning("Seed file %s is missing required keys, regenerating", SEED_PATH)
+        except (json.JSONDecodeError, OSError) as exc:
+            logger.warning("Failed to load seed dataset from %s: %s — regenerating", SEED_PATH, exc)
 
     dataset = generate_seed_dataset(DatasetConfig())
     write_json_dataset(dataset, SEED_PATH)

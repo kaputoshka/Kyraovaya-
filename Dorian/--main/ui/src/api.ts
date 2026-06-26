@@ -141,17 +141,27 @@ async function request<T>(method: string, path: string, body?: any, qs?: Record<
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
-      const data = await res.json();
-      if (data?.detail) detail = Array.isArray(data.detail) ? JSON.stringify(data.detail) : String(data.detail);
+      const body = await res.text();
+      try {
+        const data = JSON.parse(body);
+        if (data?.detail) detail = Array.isArray(data.detail) ? JSON.stringify(data.detail) : String(data.detail);
+      } catch {
+        if (body) detail += `: ${body.slice(0, 200)}`;
+      }
     } catch {
-      // ignore
+      // network-level failure reading body
     }
     throw new Error(detail);
   }
 
   // 204 / empty
   const text = await res.text();
-  return (text ? JSON.parse(text) : {}) as T;
+  if (!text) return {} as T;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    throw new Error(`Server returned invalid JSON (HTTP ${res.status}): ${text.slice(0, 200)}`);
+  }
 }
 
 export const api = {

@@ -36,7 +36,8 @@ export function DashboardPage() {
       try {
         const a = await api.audit();
         setAudit(a.slice(0, 10));
-      } catch {
+      } catch (e) {
+        console.warn("Failed to load audit log (may be a permissions issue):", e);
         setAudit(null);
       }
     } catch (e: any) {
